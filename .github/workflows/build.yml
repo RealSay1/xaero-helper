@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -29,3 +32,13 @@ jobs:
           path: |
             build/libs/*.jar
             !build/libs/*-sources.jar
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: Xaero Helper 1.0.0 (Fabric 1.21.11)
+          body: Скачайте xaero-helper-1.0.0.jar и положите в папку mods вместе с Fabric API и Xaero's Minimap.
+          files: build/libs/xaero-helper-1.0.0.jar
+          make_latest: true
