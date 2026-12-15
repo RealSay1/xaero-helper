@@ -20,13 +20,13 @@ public class SkyToss implements ClientModInitializer {
 
     private static KeyMapping key;
 
-    /** Задержка между жемчугом и зарядом ветра: 8 тиков = 0,4 сек. */
-    private static final int DELAY_TICKS = 8;
+    /** Задержка между жемчугом и зарядом ветра: 5 тиков = 0,25 сек. */
+    private static final int DELAY_TICKS = 5;
 
     /** Скорость заряда ветра (блоков за тик) в ванилле. */
     private static final double WIND_SPEED = 1.5;
 
-    // 0 = ждём кнопку, 1 = жемчуг брошен, ждём, 2 = возвращаем вид и слот
+    // 0 = ждём кнопку, 1 = жемчуг брошен, ждём и кидаем заряд
     private int step = 0;
     private int wait = 0;
     private int savedSlot;
@@ -73,29 +73,26 @@ public class SkyToss implements ClientModInitializer {
                 player.setXRot(-90.0F);
                 inv.setSelectedSlot(pearlSlot);
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                player.setXRot(savedPitch); // пока ждём, смотришь как обычно
 
                 wait = DELAY_TICKS;
                 step = 1;
             }
             case 1 -> {
+                player.setXRot(-90.0F);           // всё время ожидания смотрим вверх
                 if (--wait > 0) return;
 
                 // 2) ищем свой жемчуг и целимся зарядом ветра точно в него
                 Entity pearl = findOwnPearl(mc, player);
                 if (pearl != null) {
-                    aimAt(player, interceptPoint(player, pearl));
-                } else {
-                    player.setXRot(-90.0F); // жемчуг не найден — просто вверх
+                    aimAt(player, interceptPoint(mc, player, pearl));
                 }
                 inv.setSelectedSlot(windSlot);
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
-                step = 2;
-            }
-            case 2 -> {
-                inv.setSelectedSlot(savedSlot);
+
+                // 3) сразу после броска возвращаем взгляд и слот
                 player.setYRot(savedYaw);
                 player.setXRot(savedPitch);
+                inv.setSelectedSlot(savedSlot);
                 step = 0;
             }
             default -> step = 0;
@@ -118,8 +115,15 @@ public class SkyToss implements ClientModInitializer {
      * Предсказываем полёт жемчуга (гравитация 0.03, сопротивление 0.99)
      * и ищем точку, куда заряд ветра долетит ровно в тот же тик, что и жемчуг.
      */
-    private static Vec3 interceptPoint(LocalPlayer player, Entity pearl) {
+    private static Vec3 interceptPoint(Minecraft mc, LocalPlayer player, Entity pearl) {
         Vec3 start = player.getEyePosition();
+
+        // пинг: на сервере жемчуг уже дальше, чем мы видим, а заряд появится позже
+        int lag = 0;
+        if (mc.getConnection() != null) {
+            var info = mc.getConnection().getPlayerInfo(player.getUUID());
+            if (info != null) lag = Math.min(20, Math.round(info.getLatency() / 50.0F));
+        }
         Vec3 pm = player.getDeltaMovement();
         Vec3 shooterVel = new Vec3(pm.x, player.onGround() ? 0.0 : pm.y, pm.z);
 
@@ -129,10 +133,16 @@ public class SkyToss implements ClientModInitializer {
         Vec3 bestTarget = pos;
         double bestErr = Double.MAX_VALUE;
 
-        for (int k = 1; k <= 60; k++) {
-            vel = vel.add(0.0, -0.03, 0.0);
+        // прокручиваем жемчуг вперёд на время пинга
+        for (int i = 0; i < lag; i++) {
             pos = pos.add(vel);
-            vel = vel.scale(0.99);
+            vel = vel.scale(0.99).add(0.0, -0.03, 0.0);
+        }
+
+        for (int k = 1; k <= 60; k++) {
+            // порядок как в ванилле: движение, сопротивление, гравитация
+            pos = pos.add(vel);
+            vel = vel.scale(0.99).add(0.0, -0.03, 0.0);
 
             // куда должен лететь сам заряд с учётом того, что к нему добавится скорость игрока
             Vec3 need = pos.subtract(start).subtract(shooterVel.scale(k));
