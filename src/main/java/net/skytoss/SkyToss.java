@@ -8,31 +8,38 @@ import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
 
 public class SkyToss implements ClientModInitializer {
 
     private static KeyMapping key;
 
-    // 0 = ничего не делаем, 1 = жемчуг брошен, ждём заряд ветра, 2 = возвращаем всё как было
+    /** Задержка между жемчугом и зарядом ветра: 8 тиков = 0,4 сек. */
+    private static final int DELAY_TICKS = 8;
+
+    /** Скорость заряда ветра (блоков за тик) в ванилле. */
+    private static final double WIND_SPEED = 1.5;
+
+    // 0 = ждём кнопку, 1 = жемчуг брошен, ждём, 2 = возвращаем вид и слот
     private int step = 0;
+    private int wait = 0;
     private int savedSlot;
+    private float savedYaw;
     private float savedPitch;
     private int windSlot;
-
-    // Задержка между жемчугом и зарядом ветра (в тиках, 1 тик = 50 мс)
-    private static final int DELAY_TICKS = 4;
-    private int wait = 0;
 
     @Override
     public void onInitializeClient() {
         key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
                 "key.skytoss.toss",
                 InputConstants.Type.KEYSYM,
-                GLFW.GLFW_KEY_R,               // по умолчанию R, меняется в Настройки → Управление
+                GLFW.GLFW_KEY_R,               // меняется в Настройки → Управление
                 KeyMapping.Category.MISC
         ));
 
@@ -41,7 +48,7 @@ public class SkyToss implements ClientModInitializer {
 
     private void tick(Minecraft mc) {
         LocalPlayer player = mc.player;
-        if (player == null || mc.gameMode == null) {
+        if (player == null || mc.gameMode == null || mc.level == null) {
             step = 0;
             return;
         }
@@ -50,40 +57,101 @@ public class SkyToss implements ClientModInitializer {
         switch (step) {
             case 0 -> {
                 if (!key.consumeClick() || mc.screen != null) return;
-                while (key.consumeClick()) { } // не копим нажатия
+                while (key.consumeClick()) { }
 
                 int pearlSlot = findInHotbar(inv, Items.ENDER_PEARL);
                 windSlot = findInHotbar(inv, Items.WIND_CHARGE);
                 if (pearlSlot < 0 || windSlot < 0) return;
                 if (player.getCooldowns().isOnCooldown(inv.getItem(pearlSlot))) return;
+                if (player.getCooldowns().isOnCooldown(inv.getItem(windSlot))) return;
 
                 savedSlot = inv.getSelectedSlot();
+                savedYaw = player.getYRot();
                 savedPitch = player.getXRot();
 
                 // 1) жемчуг строго вверх
                 player.setXRot(-90.0F);
                 inv.setSelectedSlot(pearlSlot);
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                player.setXRot(savedPitch); // пока ждём, смотришь как обычно
+
                 wait = DELAY_TICKS;
                 step = 1;
             }
             case 1 -> {
-                // держим взгляд вверх, пока идёт задержка
-                player.setXRot(-90.0F);
                 if (--wait > 0) return;
-                // 2) заряд ветра строго вверх
+
+                // 2) ищем свой жемчуг и целимся зарядом ветра точно в него
+                Entity pearl = findOwnPearl(mc, player);
+                if (pearl != null) {
+                    aimAt(player, interceptPoint(player, pearl));
+                } else {
+                    player.setXRot(-90.0F); // жемчуг не найден — просто вверх
+                }
                 inv.setSelectedSlot(windSlot);
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                 step = 2;
             }
             case 2 -> {
-                // 3) возвращаем слот и взгляд
                 inv.setSelectedSlot(savedSlot);
+                player.setYRot(savedYaw);
                 player.setXRot(savedPitch);
                 step = 0;
             }
             default -> step = 0;
         }
+    }
+
+    /** Самый свежий эндер-жемчуг рядом с игроком (тот, что мы только что кинули). */
+    private static Entity findOwnPearl(Minecraft mc, LocalPlayer player) {
+        Entity best = null;
+        for (Entity e : mc.level.entitiesForRendering()) {
+            if (e.getType() != EntityType.ENDER_PEARL) continue;
+            if (e.tickCount > DELAY_TICKS + 10) continue;          // старые не трогаем
+            if (e.distanceToSqr(player) > 40 * 40) continue;
+            if (best == null || e.tickCount < best.tickCount) best = e;
+        }
+        return best;
+    }
+
+    /**
+     * Предсказываем полёт жемчуга (гравитация 0.03, сопротивление 0.99)
+     * и ищем точку, куда заряд ветра долетит ровно в тот же тик, что и жемчуг.
+     */
+    private static Vec3 interceptPoint(LocalPlayer player, Entity pearl) {
+        Vec3 start = player.getEyePosition();
+        Vec3 pm = player.getDeltaMovement();
+        Vec3 shooterVel = new Vec3(pm.x, player.onGround() ? 0.0 : pm.y, pm.z);
+
+        Vec3 pos = pearl.position();
+        Vec3 vel = pearl.getDeltaMovement();
+
+        Vec3 bestTarget = pos;
+        double bestErr = Double.MAX_VALUE;
+
+        for (int k = 1; k <= 60; k++) {
+            vel = vel.add(0.0, -0.03, 0.0);
+            pos = pos.add(vel);
+            vel = vel.scale(0.99);
+
+            // куда должен лететь сам заряд с учётом того, что к нему добавится скорость игрока
+            Vec3 need = pos.subtract(start).subtract(shooterVel.scale(k));
+            double err = Math.abs(need.length() - WIND_SPEED * k);
+            if (err < bestErr) {
+                bestErr = err;
+                bestTarget = start.add(need);
+            }
+        }
+        return bestTarget;
+    }
+
+    private static void aimAt(LocalPlayer player, Vec3 target) {
+        Vec3 d = target.subtract(player.getEyePosition());
+        double horiz = Math.sqrt(d.x * d.x + d.z * d.z);
+        float yaw = (float) (Math.toDegrees(Math.atan2(d.z, d.x)) - 90.0);
+        float pitch = (float) -Math.toDegrees(Math.atan2(d.y, horiz));
+        player.setYRot(yaw);
+        player.setXRot(pitch);
     }
 
     private static int findInHotbar(Inventory inv, Item item) {
