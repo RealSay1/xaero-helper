@@ -23,6 +23,10 @@ public class SkyToss implements ClientModInitializer {
     private float savedPitch;
     private int windSlot;
 
+    // Задержка между жемчугом и зарядом ветра (в тиках, 1 тик = 50 мс)
+    private static final int DELAY_TICKS = 4;
+    private int wait = 0;
+
     @Override
     public void onInitializeClient() {
         key = KeyBindingHelper.registerKeyBinding(new KeyMapping(
@@ -60,11 +64,14 @@ public class SkyToss implements ClientModInitializer {
                 player.setXRot(-90.0F);
                 inv.setSelectedSlot(pearlSlot);
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+                wait = DELAY_TICKS;
                 step = 1;
             }
             case 1 -> {
-                // 2) на следующем тике — заряд ветра строго вверх
+                // держим взгляд вверх, пока идёт задержка
                 player.setXRot(-90.0F);
+                if (--wait > 0) return;
+                // 2) заряд ветра строго вверх
                 inv.setSelectedSlot(windSlot);
                 mc.gameMode.useItem(player, InteractionHand.MAIN_HAND);
                 step = 2;
